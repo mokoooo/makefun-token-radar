@@ -31,7 +31,7 @@ test('versioned sibling names are excluded', () => {
   assert.equal(isCandidate(P({ name: 'Uni 2.0' })), false);
   assert.equal(isCandidate(P({ name: 'Aave' })), true);
 });
-test('ranking uses category median multiple with growth and maturity adjustments', () => {
+test('ranking uses the regression-fitted multiple times the launch probability', () => {
   const peers = [0.5, 1.0, 1.5].map((r, i) => P({ slug: `peer${i}`, name: `Peer${i}`, gecko_id: `g${i}`, symbol: `P${i}`, mcap_usd: 100_000_000 * r }));
   const small = P({ slug: 'small', name: 'Small', tvl_usd: 60_000_000 });
   const big = P({ slug: 'big', name: 'Big', tvl_usd: 120_000_000 });
@@ -39,26 +39,70 @@ test('ranking uses category median multiple with growth and maturity adjustments
   const rows = buildBoard(snap);
   assert.equal(rows.length, 2);
   assert.equal(rows[0].slug, 'big');
-  // median multiple 1.0; growth 1 + (1.5/100)*0.5 = 1.0075; maturity 0.6 + (365/1095)*0.4 = 11/15
-  assert.equal(rows[0].implied_value_usd, 88_660_000); // 120M * 1.0075 * 11/15
-  assert.equal(rows[0].multiple_basis, 'category');
+  // Only 3 comparators, so the double gate adopts no term: the fitted
+  // multiple is the intercept-only fit exp(mean(ln(0.5, 1.0, 1.5))) =
+  // 0.90856..., and with every protocol at the same age the odds model is
+  // intercept-only too, so the 24-month launch probability is the 0.05
+  // clamp floor. Expected values are the implementation's deterministic
+  // output on this fixture (verified by running it).
+  assert.equal(rows[0].multiple_basis, 'regression');
   assert.equal(rows[0].multiple_peers, 3);
+  assert.ok(Math.abs(rows[0].fitted_multiple - 0.9085602964160698) < 1e-12);
+  assert.equal(rows[0].launch_prob_24m, 0.05);
+  assert.equal(rows[0].implied_value_usd, 5_451_362); // round(120M * 0.90856... * 0.05)
   assert.equal(rows[0].on_watchlist, true);
-  assert.equal(rows[1].implied_value_usd, 44_330_000); // 60M * 1.0075 * 11/15
+  assert.equal(rows[1].implied_value_usd, 2_725_681); // round(60M * 0.90856... * 0.05)
   assert.equal(rows[0].rank, 1);
   assert.equal(rows[1].rank, 2);
 });
-test('global median is used when a category has fewer than 3 peers', () => {
+test('a candidate in a peerless category still uses the global regression fit', () => {
   const lendingPeers = [0.5, 1.0, 1.5].map((r, i) => P({ slug: `lp${i}`, name: `LP${i}`, gecko_id: `g${i}`, symbol: `L${i}`, mcap_usd: 100_000_000 * r }));
   const rwaPeer = P({ slug: 'rwa-peer', name: 'RWA Peer', category: 'RWA', gecko_id: 'rw', symbol: 'RW', mcap_usd: 200_000_000 });
   const cand = P({ slug: 'cand', name: 'Cand', category: 'RWA', tvl_usd: 80_000_000, change_7d: null, listed_at: null });
   const snap = { as_of: '2026-01-01', source: 'fixture', floor_usd: 50_000_000, protocols: [...lendingPeers, rwaPeer, cand], watchlist: [] };
   const rows = buildBoard(snap);
   assert.equal(rows.length, 1);
-  // global multiples [0.5, 1.0, 1.5, 2.0] -> median 1.25; growth 1.0; maturity 11/15 (unknown age = 365d)
-  assert.equal(rows[0].multiple_basis, 'global');
+  // Category no longer selects the multiple: all 4 comparators (ratios
+  // 0.5, 1.0, 1.5, 2.0) form one regression; with 4 comparators the gate
+  // adopts nothing, so fitted = exp(mean(ln ratios)) = 1.10668..., and
+  // the all-token-bearing odds population gives the 0.05 probability floor.
+  assert.equal(rows[0].multiple_basis, 'regression');
   assert.equal(rows[0].multiple_peers, 4);
-  assert.equal(rows[0].implied_value_usd, 73_333_333); // 80M * 1.25 * 11/15, rounded
+  assert.ok(Math.abs(rows[0].fitted_multiple - 1.1066819197003217) < 1e-12);
+  assert.equal(rows[0].implied_value_usd, 4_426_728); // round(80M * 1.10668... * 0.05)
+});
+test('diagnostics record the gates and the negative controls are not adopted', () => {
+  const dates = ['2022-03-01', '2022-09-01', '2023-03-01', '2023-09-01', '2024-03-01', '2024-09-01', '2025-03-01', '2025-09-01'];
+  const peers = Array.from({ length: 40 }, (_, i) => {
+    const tvl = 50_000_000 * (i + 1);
+    const ratio = 2.2 / (1 + Math.log(tvl / 1e8));
+    return P({ slug: `peer${i}`, name: `Peer${i}`, gecko_id: `g${i}`, symbol: `P${i}`, tvl_usd: tvl, mcap_usd: Math.round(tvl * ratio), listed_at: dates[i % 8], change_7d: (i % 7) - 3 });
+  });
+  const cands = Array.from({ length: 12 }, (_, i) => P({ slug: `cand-${i}`, name: `Cand ${i}`, tvl_usd: (i + 1) * 10_000_000, listed_at: dates[(i + 2) % 8], change_7d: (i % 5) - 2 }));
+  const snap = { as_of: '2026-01-01', source: 'fixture', floor_usd: 50_000_000, protocols: [...peers, ...cands], watchlist: ['cand-0'] };
+  const { radar } = buildRadar(snap);
+  const d = radar.diagnostics;
+  assert.ok(d, 'radar carries diagnostics');
+  assert.equal(d.value_model.comparators, 40);
+  assert.ok(d.value_model.terms_adopted.includes('size'), 'size term adopted on a size-driven fixture');
+  assert.ok(typeof d.value_model.loo_error === 'number' && typeof d.value_model.wf_error === 'number');
+  assert.ok(typeof d.value_model.catmedian_loo === 'number' && typeof d.value_model.flat_loo === 'number');
+  assert.ok(d.value_model.tried_terms.length >= 3, 'tried terms recorded');
+  assert.equal(d.odds_model.population, 52);
+  assert.equal(d.odds_model.cohorts.length, 4);
+  assert.equal(d.bootstrap.reps, 200);
+  assert.equal(d.bootstrap.seed, 12345);
+  assert.equal(d.names_in_code, null, 'names_in_code is filled by main.ts, not the model');
+  const controls = Object.fromEntries(d.value_model.controls.map((c) => [c.name, c]));
+  assert.ok(controls.shuffled_growth, 'shuffled-growth control recorded');
+  assert.ok(controls.placebo_slug_hash, 'placebo control recorded');
+  assert.equal(controls.shuffled_growth.adopted, false, 'shuffled growth must not pass the gate');
+  assert.equal(controls.placebo_slug_hash.adopted, false, 'slug-hash placebo must not pass the gate');
+  for (const r of radar.rows) {
+    assert.ok(r.value_p90_usd >= r.value_p10_usd, 'p90 >= p10');
+    assert.ok(r.rank_low >= 1 && r.rank_high >= r.rank_low, 'bootstrap rank range is sane');
+    assert.ok(r.launch_prob_24m >= 0.05 && r.launch_prob_24m <= 0.95, 'launch prob clamped');
+  }
 });
 test('board at scale: ranks, farm steps and boardIssue on a synthetic snapshot', () => {
   const peers = [1.0, 1.0, 1.0].map((r, i) => P({ slug: `peer${i}`, name: `Peer${i}`, gecko_id: `g${i}`, symbol: `P${i}`, mcap_usd: 100_000_000 * r }));

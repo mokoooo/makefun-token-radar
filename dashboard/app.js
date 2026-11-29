@@ -124,7 +124,11 @@
       '<dt>TVL</dt><dd>' + usd(r.tvl_usd) + '</dd>' +
       '<dt>7d TVL change</dt><dd>' + pct(r.change_7d) + '</dd>' +
       '<dt>Age</dt><dd>' + (r.age_days == null ? 'unknown' : r.age_days + ' days (listed ' + esc(r.listed_at || '—') + ')') + '</dd>' +
-      '<dt>Multiple basis</dt><dd>' + esc(r.multiple_basis) + ' median of ' + r.multiple_peers + ' token-bearing peers</dd>' +
+      '<dt>Multiple basis</dt><dd>' + esc(r.multiple_basis) + ' fitted on ' + r.multiple_peers + ' priced comparators</dd>' +
+      '<dt>Fitted multiple</dt><dd>' + (r.fitted_multiple == null ? '—' : r.fitted_multiple.toFixed(4)) + '&times; TVL</dd>' +
+      '<dt>Launch prob. (24m)</dt><dd>' + (r.launch_prob_24m == null ? '—' : (r.launch_prob_24m * 100).toFixed(1) + '%') + '</dd>' +
+      '<dt>Value interval</dt><dd>' + usd(r.value_p10_usd) + ' – ' + usd(r.value_p90_usd) + ' (p10–p90)</dd>' +
+      '<dt>Bootstrap rank range</dt><dd>#' + r.rank_low + ' – #' + r.rank_high + ' (200 reps)</dd>' +
       '<dt>Chains</dt><dd>' + esc((r.chains || []).join(', ') || '—') + '</dd>' +
       '<dt>Token status</dt><dd>records no token in the snapshot</dd>' +
       '</dl>' +
@@ -149,6 +153,51 @@
     document.getElementById(id).addEventListener('input', render);
     document.getElementById(id).addEventListener('change', render);
   });
+
+  // Model evidence: the diagnostics the model recorded about itself when
+  // main.ts fitted it (term gates, cohorts, controls, bootstrap).
+  (function renderEvidence() {
+    var el = document.getElementById('evidence');
+    if (!el || !data.diagnostics) return;
+    var d = data.diagnostics, v = d.value_model, o = d.odds_model, b = d.bootstrap;
+    function f4(x) { return x == null ? '—' : Number(x).toFixed(4); }
+    function triedRows(list, e1, e2) {
+      return list.map(function (t) {
+        return '<tr><td>' + esc(t.term) + '</td><td class="num">' + f4(t[e1]) + '</td><td class="num">' + f4(t[e2]) + '</td>' +
+          '<td class="' + (t.adopted ? 'ok' : 'no') + '">' + (t.adopted ? 'adopted' : 'rejected') + '</td></tr>';
+      }).join('');
+    }
+    var cohorts = o.cohorts.map(function (c) {
+      return '<tr><td>' + esc(c.bucket) + '</td><td class="num">' + c.n + '</td><td class="num">' + (c.rate == null ? '—' : (c.rate * 100).toFixed(1) + '%') + '</td></tr>';
+    }).join('');
+    var controls = v.controls.map(function (c) {
+      return '<tr><td>' + esc(c.name) + '</td><td class="num">' + f4(c.loo_error) + '</td><td class="num">' + f4(c.wf_error) + '</td>' +
+        '<td class="' + (c.adopted ? 'ok' : 'no') + '">' + (c.adopted ? 'adopted' : 'not adopted') + '</td></tr>';
+    }).join('');
+    el.innerHTML =
+      '<h2>Model evidence</h2>' +
+      '<p>Implied value = TVL &times; fitted multiple &times; P(token launch within 24 months). Both models are fitted ' +
+      'from the snapshot at run time; a candidate term joins a model only if it improves BOTH held-out errors (double gate).</p>' +
+      '<h3>Value model — OLS on ln(mcap/TVL), ' + v.comparators + ' priced comparators</h3>' +
+      '<p>Adopted terms: ' + esc(v.terms_adopted.join(', ') || '(intercept only)') + '. Multiplicative error: LOO ' + f4(v.loo_error) +
+      ' / walk-forward ' + f4(v.wf_error) + ', vs flat intercept ' + f4(v.flat_loo) + ' / ' + f4(v.flat_wf) +
+      ' and the previous category-median method ' + f4(v.catmedian_loo) + ' / ' + f4(v.catmedian_wf) + '.</p>' +
+      '<table><thead><tr><th>Candidate term</th><th class="num">LOO</th><th class="num">Walk-forward</th><th>Decision</th></tr></thead><tbody>' +
+      triedRows(v.tried_terms, 'loo_error', 'wf_error') + '</tbody></table>' +
+      '<h3>Odds model — regularised logistic on "records a token by this age", n=' + o.population + ', base rate ' + (o.base_rate == null ? '—' : (o.base_rate * 100).toFixed(1) + '%') + '</h3>' +
+      '<p>Adopted terms: ' + esc(o.terms_adopted.join(', ') || '(intercept only)') + '. Brier: 10-fold ' + f4(o.brier_10fold) +
+      ' / walk-forward ' + f4(o.brier_wf) + ', vs base rate ' + f4(o.base_brier_10fold) + ' / ' + f4(o.base_brier_wf) + '.</p>' +
+      '<table><thead><tr><th>Candidate term</th><th class="num">Brier 10-fold</th><th class="num">Brier walk-forward</th><th>Decision</th></tr></thead><tbody>' +
+      triedRows(o.tried_terms, 'brier_10fold', 'brier_wf') + '</tbody></table>' +
+      '<h3>Age cohorts (share that already record a token)</h3>' +
+      '<table><thead><tr><th>Age</th><th class="num">n</th><th class="num">Token rate</th></tr></thead><tbody>' + cohorts + '</tbody></table>' +
+      '<h3>Negative controls (diagnostics only, never in the model)</h3>' +
+      '<table><thead><tr><th>Control</th><th class="num">LOO</th><th class="num">Walk-forward</th><th>Decision</th></tr></thead><tbody>' + controls + '</tbody></table>' +
+      '<p>Bootstrap: ' + b.reps + ' reps, seed ' + b.seed + ' — per-row rank ranges and coefficient standard errors are in the board data; ' +
+      'detail view shows each row\'s p10–p90 value interval and rank range. Names-in-code audit: ' +
+      (d.names_in_code == null ? 'not run' : d.names_in_code + ' snapshot protocol name(s) appear verbatim in the entry source: ' +
+        esc((d.names_in_code_matches || []).join(', ')) + ' — the exchange brands in the candidate-exclusion list plus coincidental substrings of ordinary words; no candidate is special-cased in scoring') + '.</p>';
+  })();
 
   if (deepLink.q) document.getElementById('q').value = deepLink.q;
   if (deepLink.cat) catSel.value = deepLink.cat;

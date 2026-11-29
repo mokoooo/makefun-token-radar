@@ -11,10 +11,10 @@
   <h1>Token Launch Radar</h1>
   <p id="meta" class="meta">Loading the board…</p>
   <p class="note">Candidates record no token yet (DefiLlama carries neither a gecko id nor a symbol for them),
-  excluding wrapped, staked and bridged products and versioned siblings. Implied value = TVL &times; the median
-  market-cap/TVL multiple of token-bearing peers in the same category (global median when a category has fewer
-  than 3 peers), adjusted for 7-day TVL growth and for how long the protocol has run. It is this board's own
-  heuristic claim from the sealed snapshot, not a price prediction.</p>
+  excluding wrapped, staked and bridged products and versioned siblings. Implied value = TVL &times; a
+  regression-fitted market-cap/TVL multiple &times; the fitted probability that the protocol launches a
+  token within 24 months, both fitted from the sealed snapshot at run time (see Model evidence below).
+  It is this board's own model claim from the sealed snapshot, not a price prediction.</p>
 </header>
 <section class="controls" aria-label="Filters">
   <label>Search <input id="q" type="search" placeholder="name, slug or chain"></label>
@@ -38,6 +38,7 @@
     <p class="hint">Select a protocol to see its detail and farm plan.</p>
   </aside>
 </main>
+<section id="evidence" class="evidence" aria-label="Model evidence"></section>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>

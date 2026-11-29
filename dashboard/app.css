@@ -35,4 +35,10 @@ tbody tr.selected { background: #26314a; }
 .detail ol { margin: 0; padding-left: 1.2rem; line-height: 1.5; font-size: 0.88rem; }
 .detail li { margin-bottom: 0.55rem; }
 .hint { color: var(--muted); }
+.evidence { margin: 0 1.6rem 1.6rem; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.1rem; font-size: 0.88rem; line-height: 1.5; }
+.evidence h2 { margin: 0 0 0.5rem; font-size: 1.05rem; color: var(--accent); }
+.evidence h3 { margin: 0.9rem 0 0.3rem; font-size: 0.95rem; }
+.evidence table { background: var(--panel2); }
+.evidence p { margin: 0.3rem 0; color: var(--muted); }
+.evidence .ok { color: var(--good); } .evidence .no { color: var(--bad); }
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .detail { position: static; } }
