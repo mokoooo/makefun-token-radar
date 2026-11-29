@@ -29,7 +29,11 @@ factors are fitted from the snapshot itself when the entry runs:
   (10-fold and walk-forward Brier scores) adopts age and 7-day growth.
   Each candidate is weighted by the fitted probability that it launches a
   token within the next 24 months, given how long it has already run
-  without one.
+  without one. This is also where 7-day growth enters implied value: the
+  odds gate adopted the growth term, so a protocol's 7-day TVL growth
+  moves its launch probability (each row reports that probability at its
+  actual growth and at 0% growth), while the multiple regression's own
+  growth terms were tried and rejected by its gate.
 
 The board carries the model's own evidence with it: per-row p10–p90 value
 intervals from the LOO residuals, bootstrap rank ranges (200 resamples,

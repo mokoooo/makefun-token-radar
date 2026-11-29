@@ -41,6 +41,36 @@
     } catch (e) { /* file:// or restricted contexts: the view still renders */ }
   }
 
+  // BROWSER-CHECKSUM-VERIFY: data-integrity verification, recomputed in
+  // the browser from window.RADAR. This does NOT re-fit the models; it
+  // checks that the data this page displays is the data the entry wrote:
+  // (a) the FNV-1a board checksum matches radar.board_checksum (same
+  // algorithm as lib/model.ts: offset basis 2166136261, prime 16777619,
+  // xor then multiply per charCode, over slug:implied lines in rank
+  // order), (b) implied values are non-increasing with rank, (c) the
+  // watchlist coverage count equals radar.watchlist_size.
+  function fnv1aHex(str) {
+    var h = 2166136261 >>> 0;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return ('0000000' + (h >>> 0).toString(16)).slice(-8);
+  }
+  function verifyBoardInBrowser() {
+    var sorted = (data.rows || []).slice().sort(function (a, b) { return a.rank - b.rank; });
+    var canonical = sorted.map(function (r) { return r.slug + ':' + r.implied_value_usd; }).join('\n');
+    var computed = fnv1aHex(canonical);
+    if (computed !== data.board_checksum) return { ok: false, why: 'board checksum mismatch (page computed ' + computed + ', data carries ' + data.board_checksum + ')', checksum: computed };
+    for (var i = 1; i < sorted.length; i++) {
+      if (sorted[i].implied_value_usd > sorted[i - 1].implied_value_usd) return { ok: false, why: 'implied value rises at rank ' + sorted[i].rank, checksum: computed };
+    }
+    var covered = sorted.filter(function (r) { return r.on_watchlist; }).length;
+    if (covered !== data.watchlist_size) return { ok: false, why: 'watchlist coverage ' + covered + ' != ' + data.watchlist_size, checksum: computed };
+    return { ok: true, why: '', checksum: computed };
+  }
+  var browserVerification = verifyBoardInBrowser();
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -126,11 +156,19 @@
       '<dt>Age</dt><dd>' + (r.age_days == null ? 'unknown' : r.age_days + ' days (listed ' + esc(r.listed_at || '—') + ')') + '</dd>' +
       '<dt>Multiple basis</dt><dd>' + esc(r.multiple_basis) + ' fitted on ' + r.multiple_peers + ' priced comparators</dd>' +
       '<dt>Fitted multiple</dt><dd>' + (r.fitted_multiple == null ? '—' : r.fitted_multiple.toFixed(4)) + '&times; TVL</dd>' +
-      '<dt>Launch prob. (24m)</dt><dd>' + (r.launch_prob_24m == null ? '—' : (r.launch_prob_24m * 100).toFixed(1) + '%') + '</dd>' +
+      '<dt>Launch prob. (24m)</dt><dd>' + (r.launch_prob_24m == null ? '—' : (r.launch_prob_24m * 100).toFixed(1) + '%' +
+        (r.launch_prob_zero_growth == null ? '' : ' (at 0% growth it would be ' + (r.launch_prob_zero_growth * 100).toFixed(1) + '%: the fitted odds model uses 7-day growth)')) + '</dd>' +
       '<dt>Value interval</dt><dd>' + usd(r.value_p10_usd) + ' – ' + usd(r.value_p90_usd) + ' (p10–p90)</dd>' +
       '<dt>Bootstrap rank range</dt><dd>#' + r.rank_low + ' – #' + r.rank_high + ' (200 reps)</dd>' +
       '<dt>Chains</dt><dd>' + esc((r.chains || []).join(', ') || '—') + '</dd>' +
       '<dt>Token status</dt><dd>records no token in the snapshot</dd>' +
+      '</dl>' +
+      '<h3>Farm economics</h3><dl>' +
+      '<dt>Deposit</dt><dd>' + usd(r.farm_deposit_usd) + ' (0.02% of TVL, clamped)</dd>' +
+      '<dt>Total cash cost</dt><dd>' + (r.farm_total_cost_usd == null ? '—' : '$' + Number(r.farm_total_cost_usd).toFixed(2)) + ' over the hold period (gas/fees only)</dd>' +
+      '<dt>Total time</dt><dd>' + (r.farm_total_minutes == null ? '—' : r.farm_total_minutes) + ' active minutes</dd>' +
+      '<dt>Verdict</dt><dd><span class="badge">' + esc(r.farm_verdict || '—') + '</span></dd>' +
+      '<dt>Exit rule</dt><dd>' + esc(r.farm_exit_rule || '—') + '</dd>' +
       '</dl>' +
       '<h3>Farm plan</h3><ol>' + steps + '</ol>';
     render();
@@ -187,6 +225,13 @@
       '<h3>Odds model — regularised logistic on "records a token by this age", n=' + o.population + ', base rate ' + (o.base_rate == null ? '—' : (o.base_rate * 100).toFixed(1) + '%') + '</h3>' +
       '<p>Adopted terms: ' + esc(o.terms_adopted.join(', ') || '(intercept only)') + '. Brier: 10-fold ' + f4(o.brier_10fold) +
       ' / walk-forward ' + f4(o.brier_wf) + ', vs base rate ' + f4(o.base_brier_10fold) + ' / ' + f4(o.base_brier_wf) + '.</p>' +
+      '<p>How 7-day growth enters implied value: growth enters through this launch-probability model — the Brier double gate ' +
+      'adopted growth_raw here, so each protocol\'s 7-day TVL growth moves its launch probability (the detail view shows the ' +
+      'probability at the actual growth and at 0% growth). The value (multiple) regression tried its own growth terms and ' +
+      'rejected them at the LOO / walk-forward gate, so growth is not a separate multiple factor.</p>' +
+      '<p>Farm verdicts: FARM if launch probability &ge; 45%, fitted multiple &ge; 0.15 and cash cost &le; 35% of the deposit; ' +
+      'SKIP if probability &lt; 15%, multiple &lt; 0.02 or cost &gt; 80% of the deposit; otherwise MARGINAL. Deposits are ' +
+      '0.02% of TVL clamped to $25–$10,000; totals are summed from each plan\'s structured step table.</p>' +
       '<table><thead><tr><th>Candidate term</th><th class="num">Brier 10-fold</th><th class="num">Brier walk-forward</th><th>Decision</th></tr></thead><tbody>' +
       triedRows(o.tried_terms, 'brier_10fold', 'brier_wf') + '</tbody></table>' +
       '<h3>Age cohorts (share that already record a token)</h3>' +
@@ -195,8 +240,12 @@
       '<table><thead><tr><th>Control</th><th class="num">LOO</th><th class="num">Walk-forward</th><th>Decision</th></tr></thead><tbody>' + controls + '</tbody></table>' +
       '<p>Bootstrap: ' + b.reps + ' reps, seed ' + b.seed + ' — per-row rank ranges and coefficient standard errors are in the board data; ' +
       'detail view shows each row\'s p10–p90 value interval and rank range. Names-in-code audit: ' +
-      (d.names_in_code == null ? 'not run' : d.names_in_code + ' snapshot protocol name(s) appear verbatim in the entry source: ' +
-        esc((d.names_in_code_matches || []).join(', ')) + ' — the exchange brands in the candidate-exclusion list plus coincidental substrings of ordinary words; no candidate is special-cased in scoring') + '.</p>';
+      (d.names_in_code == null ? 'not run' : d.names_in_code + ' snapshot protocol name(s) appear as whole words in the entry source' +
+        (d.names_in_code ? ': ' + esc((d.names_in_code_matches || []).join(', ')) : '') + '; no protocol name is hard-coded in selection or scoring') + '.</p>' +
+      '<p>Browser verification (data-integrity check recomputed in this page from the displayed data; it does not re-fit the models): ' +
+      (browserVerification.ok
+        ? '<span class="ok">PASS</span> — board checksum ' + esc(browserVerification.checksum) + ' matches the value the entry wrote, implied values are non-increasing with rank, and watchlist coverage equals ' + data.watchlist_size + '.'
+        : '<span class="no">FAIL</span> — ' + esc(browserVerification.why) + '.') + '</p>';
   })();
 
   if (deepLink.q) document.getElementById('q').value = deepLink.q;

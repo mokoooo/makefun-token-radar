@@ -7,8 +7,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  isCandidate, buildBoard, buildRadar, farmSteps, boardIssue,
-  parseSnapshot, dataScript,
+  isCandidate, buildBoard, buildRadar, farmSteps, farmPlan, farmVerdict,
+  boardChecksum, boardIssue, parseSnapshot, dataScript,
 } from '../lib/model.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -123,7 +123,7 @@ test('board at scale: ranks, farm steps and boardIssue on a synthetic snapshot',
   for (let i = 0; i < rows.length; i++) {
     assert.equal(rows[i].rank, i + 1);
     if (i > 0) assert.ok(rows[i].implied_value_usd <= rows[i - 1].implied_value_usd, 'implied value must not rise with rank');
-    assert.equal(rows[i].farm_steps.length, 6);
+    assert.equal(rows[i].farm_steps.length, 7);
     for (const s of rows[i].farm_steps) assert.ok(s.length >= 20 && s.length <= 600, `farm step length ${s.length}`);
   }
   assert.equal(boardIssue(rows, snap), null);
@@ -137,8 +137,58 @@ test('board at scale: ranks, farm steps and boardIssue on a synthetic snapshot',
   assert.ok(distinct(3) >= 3, `step 4 distinctness ${distinct(3)}`);
   assert.ok(distinct(4) >= 100, `step 5 distinctness ${distinct(4)}`);
   assert.ok(distinct(5) >= 6, `step 6 distinctness ${distinct(5)}`);
+  assert.ok(distinct(6) >= 100, `summary step distinctness ${distinct(6)}`);
   // farmSteps itself: every step carries a cost and a time.
   for (const r of rows) for (const s of r.farm_steps) { assert.match(s, /Cost:/); assert.match(s, /Time:/); }
+  // The last step is the plan summary: verdict plus totals in the same
+  // Cost:/Time: shape as every other step.
+  for (const r of rows) {
+    const last = r.farm_steps[r.farm_steps.length - 1];
+    assert.match(last, /Plan summary/);
+    assert.match(last, /verdict (FARM|MARGINAL|SKIP)/);
+    assert.match(last, /Cost: .* total\. Time: \d+ minutes total\./);
+  }
+});
+test('farm plan structured economics: deposit sizing, totals, verdict, exit rule', () => {
+  // Verdict thresholds, directly (FARM leg calibrated once — see the
+  // calibration note at farmVerdict in lib/model.ts).
+  assert.equal(farmVerdict(0.50, 0.20, 0.20), 'FARM');
+  assert.equal(farmVerdict(0.40, 0.10, 0.20), 'MARGINAL');
+  assert.equal(farmVerdict(0.10, 0.10, 0.20), 'SKIP');
+  assert.equal(farmVerdict(0.40, 0.01, 0.20), 'SKIP');
+  assert.equal(farmVerdict(0.50, 0.20, 0.90), 'SKIP');
+  assert.equal(farmVerdict(0.30, 0.03, 0.50), 'MARGINAL');
+  // Deposit is 0.02% of TVL clamped to [25, 10000]; totals are derived
+  // from the step table (Ethereum gas $8: 8 + 8 + 8/week over the hold).
+  const plan = farmPlan(P({ tvl_usd: 100_000_000 }), 400, 0.20, 0.50);
+  assert.equal(plan.deposit_usd, 10_000);
+  assert.equal(plan.hold_days, 30); // age >= 365 days
+  assert.equal(plan.weeks, 5);
+  assert.equal(plan.total_cost_usd, 8 + 8 + 8 * 5);
+  assert.equal(plan.total_minutes, 5 + 15 + (10 + 10) * 5 + 5);
+  assert.equal(plan.verdict, 'FARM');
+  assert.match(plan.exit_rule, /Exit if TVL falls 20% below the entry snapshot level \(\$80,000,000\)/);
+  assert.match(plan.exit_rule, /after 30 days/);
+  const tiny = farmPlan(P({ tvl_usd: 10_000 }), 10, 0.10, 0.40);
+  assert.equal(tiny.deposit_usd, 25, 'deposit clamps at the $25 floor');
+  // Board rows carry the farm fields and the zero-growth probability.
+  const peers = [1.0, 1.0, 1.0].map((r, i) => P({ slug: `peer${i}`, name: `Peer${i}`, gecko_id: `g${i}`, symbol: `P${i}`, mcap_usd: 100_000_000 * r }));
+  const snap = { as_of: '2026-01-01', source: 'fixture', floor_usd: 50_000_000, protocols: [...peers, P({ slug: 'a', name: 'A' })], watchlist: [] };
+  const { radar } = buildRadar(snap);
+  const row = radar.rows[0];
+  assert.equal(row.farm_deposit_usd, Math.min(10_000, Math.max(25, Math.round(0.0002 * row.tvl_usd))));
+  assert.ok(row.farm_total_cost_usd >= 0 && row.farm_total_minutes > 0);
+  assert.ok(['FARM', 'MARGINAL', 'SKIP'].includes(row.farm_verdict));
+  assert.match(row.farm_exit_rule, /Exit if TVL falls 20%/);
+  assert.ok(row.launch_prob_zero_growth >= 0.05 && row.launch_prob_zero_growth <= 0.95);
+  // Board checksum: 8-hex, recomputed identically from the rows.
+  assert.match(radar.board_checksum, /^[0-9a-f]{8}$/);
+  assert.equal(radar.board_checksum, boardChecksum(radar.rows));
+});
+test('dashboard performs the browser-side board verification', () => {
+  const app = readFileSync(join(HERE, '..', 'dashboard', 'app.js'), 'utf8');
+  assert.match(app, /verifyBoardInBrowser/, 'app.js recomputes the board checksum in the browser');
+  assert.match(app, /BROWSER-CHECKSUM-VERIFY/, 'verification block carries its marker');
 });
 test('parseSnapshot rejects non-JSON and missing fields', () => {
   assert.throws(() => parseSnapshot('not json'), /not JSON/);
