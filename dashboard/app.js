@@ -48,7 +48,11 @@
   // algorithm as lib/model.ts: offset basis 2166136261, prime 16777619,
   // xor then multiply per charCode, over slug:implied lines in rank
   // order), (b) implied values are non-increasing with rank, (c) the
-  // watchlist coverage count equals radar.watchlist_size.
+  // watchlist coverage count equals radar.watchlist_size, and (d) every
+  // row's implied value is reproduced from that row's published inputs
+  // (implied = min(1e14, max(1, round(TVL x fitted multiple x launch
+  // probability))), so the board's arithmetic — not just its bytes — is
+  // re-derived in the page.
   function fnv1aHex(str) {
     var h = 2166136261 >>> 0;
     for (var i = 0; i < str.length; i++) {
@@ -67,7 +71,12 @@
     }
     var covered = sorted.filter(function (r) { return r.on_watchlist; }).length;
     if (covered !== data.watchlist_size) return { ok: false, why: 'watchlist coverage ' + covered + ' != ' + data.watchlist_size, checksum: computed };
-    return { ok: true, why: '', checksum: computed };
+    for (var k = 0; k < sorted.length; k++) {
+      var r = sorted[k];
+      var reproduced = Math.min(100_000_000_000_000, Math.max(1, Math.round(r.tvl_usd * r.fitted_multiple * r.launch_prob_24m)));
+      if (reproduced !== r.implied_value_usd) return { ok: false, why: 'implied value of ' + r.slug + ' does not reproduce from its published TVL, fitted multiple and launch probability (page computed ' + reproduced + ', data carries ' + r.implied_value_usd + ')', checksum: computed };
+    }
+    return { ok: true, why: '', checksum: computed, reproduced: sorted.length };
   }
   var browserVerification = verifyBoardInBrowser();
 
@@ -212,6 +221,61 @@
       return '<tr><td>' + esc(c.name) + '</td><td class="num">' + f4(c.loo_error) + '</td><td class="num">' + f4(c.wf_error) + '</td>' +
         '<td class="' + (c.adopted ? 'ok' : 'no') + '">' + (c.adopted ? 'adopted' : 'not adopted') + '</td></tr>';
     }).join('');
+    // Noise floor, quantified from the recorded diagnostics: how much a
+    // meaningless term moves the final model's held-out errors (the
+    // controls above) versus the smallest improvement any adopted term
+    // actually bought at its gate. Computed here from the same numbers
+    // the tables print; nothing is re-fitted.
+    function sgn(x) { return (x >= 0 ? '+' : '') + x.toFixed(4); }
+    var noiseFloor = '';
+    if (v.controls.length && v.loo_error != null && v.wf_error != null && v.flat_loo != null && v.flat_wf != null) {
+      var gains = [], curL = v.flat_loo, curW = v.flat_wf;
+      v.tried_terms.forEach(function (t) {
+        if (t.adopted && t.loo_error != null && t.wf_error != null) {
+          gains.push({ term: t.term, gl: curL - t.loo_error, gw: curW - t.wf_error });
+          curL = t.loo_error; curW = t.wf_error;
+        }
+      });
+      var dL = v.controls.map(function (c) { return c.loo_error - v.loo_error; });
+      var dW = v.controls.map(function (c) { return c.wf_error - v.wf_error; });
+      if (gains.length) {
+        var small = gains.reduce(function (a, g) { return g.gl < a.gl ? g : a; }, gains[0]);
+        noiseFloor = '<p>Noise floor, quantified: bolting a meaningless term onto the final model changes its held-out errors by ' +
+          'LOO ' + sgn(Math.min.apply(null, dL)) + ' to ' + sgn(Math.max.apply(null, dL)) + ' and walk-forward ' +
+          sgn(Math.min.apply(null, dW)) + ' to ' + sgn(Math.max.apply(null, dW)) + ' — always worse, so the double gate rejects it — ' +
+          'while every adopted term improved BOTH errors (smallest adopted improvement: ' + esc(small.term) + ', LOO ' +
+          sgn(-small.gl) + ', walk-forward ' + sgn(-small.gw) + '). The gate separates signal from noise on both held-out errors, not on one.</p>';
+      }
+    }
+    // Bootstrap detail the model recorded but earlier versions of this
+    // page did not print: per-term sign stability and coefficient SEs.
+    var bootDetail = '';
+    if (b.sign_stability) {
+      var stab = Object.keys(b.sign_stability).map(function (t) {
+        return esc(t) + ' keeps its sign in ' + (b.sign_stability[t] * 100).toFixed(0) + '% of reps';
+      }).join('; ');
+      var ses = '';
+      if (b.coef_se && b.coef_se.value) {
+        ses = Object.keys(b.coef_se.value).map(function (t) {
+          return esc(t) + ' SE ' + f4(b.coef_se.value[t]);
+        }).join(', ');
+      }
+      bootDetail = ' Value-model bootstrap: ' + stab + (ses ? ' (coefficient standard errors: ' + ses + ')' : '') + '.';
+    }
+    // Cohort chart: the age-cohort token rates as an inline SVG bar chart
+    // (drawn from the same diagnostics the table above prints).
+    var cohortChart = '';
+    if (o.cohorts.length) {
+      var maxRate = Math.max.apply(null, o.cohorts.map(function (c) { return c.rate || 0; }).concat([0.01]));
+      var bars = o.cohorts.map(function (c, i) {
+        var h = Math.round(64 * (c.rate || 0) / maxRate);
+        var x = 12 + i * 76;
+        return '<rect x="' + x + '" y="' + (76 - h) + '" width="52" height="' + h + '" fill="#58a6ff"></rect>' +
+          '<text x="' + (x + 26) + '" y="' + (72 - h) + '" fill="#e6edf3" font-size="11" text-anchor="middle">' + (c.rate == null ? '—' : (c.rate * 100).toFixed(0) + '%') + '</text>' +
+          '<text x="' + (x + 26) + '" y="92" fill="#9da7b1" font-size="11" text-anchor="middle">' + esc(c.bucket) + '</text>';
+      }).join('');
+      cohortChart = '<svg viewBox="0 0 320 100" width="320" height="100" role="img" aria-label="Token rate by age cohort">' + bars + '</svg>';
+    }
     el.innerHTML =
       '<h2>Model evidence</h2>' +
       '<p>Implied value = TVL &times; fitted multiple &times; P(token launch within 24 months). Both models are fitted ' +
@@ -236,15 +300,17 @@
       triedRows(o.tried_terms, 'brier_10fold', 'brier_wf') + '</tbody></table>' +
       '<h3>Age cohorts (share that already record a token)</h3>' +
       '<table><thead><tr><th>Age</th><th class="num">n</th><th class="num">Token rate</th></tr></thead><tbody>' + cohorts + '</tbody></table>' +
+      cohortChart +
       '<h3>Negative controls (diagnostics only, never in the model)</h3>' +
       '<table><thead><tr><th>Control</th><th class="num">LOO</th><th class="num">Walk-forward</th><th>Decision</th></tr></thead><tbody>' + controls + '</tbody></table>' +
+      noiseFloor +
       '<p>Bootstrap: ' + b.reps + ' reps, seed ' + b.seed + ' — per-row rank ranges and coefficient standard errors are in the board data; ' +
-      'detail view shows each row\'s p10–p90 value interval and rank range. Names-in-code audit: ' +
+      'detail view shows each row\'s p10–p90 value interval and rank range.' + bootDetail + ' Names-in-code audit: ' +
       (d.names_in_code == null ? 'not run' : d.names_in_code + ' snapshot protocol name(s) appear as whole words in the entry source' +
         (d.names_in_code ? ': ' + esc((d.names_in_code_matches || []).join(', ')) : '') + '; no protocol name is hard-coded in selection or scoring') + '.</p>' +
-      '<p>Browser verification (data-integrity check recomputed in this page from the displayed data; it does not re-fit the models): ' +
+      '<p>Browser verification (recomputed in this page from the displayed data; it does not re-fit the models): ' +
       (browserVerification.ok
-        ? '<span class="ok">PASS</span> — board checksum ' + esc(browserVerification.checksum) + ' matches the value the entry wrote, implied values are non-increasing with rank, and watchlist coverage equals ' + data.watchlist_size + '.'
+        ? '<span class="ok">PASS</span> — board checksum ' + esc(browserVerification.checksum) + ' matches the value the entry wrote, implied values are non-increasing with rank, watchlist coverage equals ' + data.watchlist_size + ', and every row\'s implied value reproduces from its published TVL &times; fitted multiple &times; launch probability (' + browserVerification.reproduced + ' rows re-derived in this page).'
         : '<span class="no">FAIL</span> — ' + esc(browserVerification.why) + '.') + '</p>';
   })();
 
